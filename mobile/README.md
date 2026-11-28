@@ -4,8 +4,8 @@ An unofficial Android port of Clash Verge Rev. The desktop source remains at the
 repository root; the Android application lives in this directory. The starting
 upstream revision is `e287628bf9b9fdad9f14b1a89eba368f5e41951d`.
 
-The phone interface retains Verge's purple palette, rounded cards, proxy groups,
-light/dark themes and navigation labels. Navigation moves to the bottom on phones
+The phone interface uses a graphite and blue palette, restrained cards, proxy groups,
+light/dark themes and consistent navigation labels. Navigation moves to the bottom on phones
 and to a sidebar on wider screens. React and Material UI render locally in an
 Android WebView; no remote website is required to display the application.
 
@@ -18,10 +18,10 @@ for older Android releases or 32-bit devices.
 ## Features
 
 - HTTPS subscriptions in Clash YAML, node-link lists or Base64 format; local file and pasted-text import.
-- Persistent profiles, name/source editing, manual refresh, profile switching with automatic reconnection and deletion.
+- Persistent profiles, editable subscription addresses and local source content, manual refresh, profile switching with automatic reconnection and deletion.
 - Node share-link export and YAML export, with copying or Android's system file-save dialog.
 - Android VPN permission, foreground notification, connect/disconnect and permission revocation.
-- Mihomo proxy groups, node selection, individual/batch latency checks, latency/name sorting, rule/global/direct modes.
+- Node previews and individual/batch latency tests without enabling the VPN; connected Mihomo proxy groups, node selection, latency/name sorting, rule/global/direct modes.
 - Connection traffic, connection termination, bounded logs and theme settings.
 - IPv4/IPv6 routes and DNS interception through the Android VPN interface.
 
@@ -93,8 +93,12 @@ Import your own subscription or node links, select the profile, tap connect and 
 VPN permission prompt. Select a node in the proxy page after the core starts.
 Selecting another profile while connected stops the old core and reconnects with
 the selected profile. The switch can be cancelled; if the new core fails to start,
-the selected profile remains active and the VPN stops with an error. Disconnect
-before editing profiles or changing IPv6. Subscription and permission
+the selected profile remains active and the VPN stops with an error. Profiles can be edited or
+refreshed while connected; saved content takes effect on the next connection, leaving the
+current session running. Wait for connection transitions to finish before editing. Disconnect
+before changing IPv6. Importing and deleting inactive profiles are allowed while connected.
+Deleting the active profile requires confirmation to disconnect; deletion waits for the VPN
+to stop and leaves the profile intact if stopping times out. Subscription and permission
 errors remain visible instead of being reported as a successful connection.
 
 ## Import, export and editing
@@ -128,10 +132,50 @@ or fields, including XHTTP and chained outbounds, produce an error instead of
 silently discarding settings. Keep Clash YAML for configurations outside this
 conversion scope.
 
-Use the profile's edit action to rename it or change its HTTPS subscription address.
+Use the profile's edit action to rename it, change its HTTPS subscription address,
+or edit local node links, Base64, YAML or JSON content in the local-content tab.
+New local imports retain their original text in private storage. Profiles imported by
+older versions show their stored YAML because the original input was not retained.
 A changed address is downloaded and validated before replacing the existing
 profile; a failed download leaves the previous profile available. Clearing the
-address converts it to a local profile while keeping its nodes.
+address converts it to a local profile while keeping its nodes. Saving the local-content
+tab converts a remote subscription to a local profile. Invalid edits leave the previous
+configuration intact, and an error loading the editor prevents an empty overwrite.
+
+The proxy page can display saved nodes without starting the VPN. It uses local nodes,
+inline providers and available caches for the current provider source, without exposing
+credentials or claiming a live selected node. Missing caches and providers or groups that
+require core-specific filtering are identified as requiring a connection for complete
+results. Node selection requires a running VPN; latency testing does not.
+
+Tap a node's test button for a single latency measurement, or use batch testing to test
+the profile's nodes. While disconnected, a temporary Mihomo process loads the profile and
+providers without a TUN interface or local proxy listeners. It makes test requests over the
+underlying network, does not ask for VPN permission, and does not route other apps' traffic.
+Batch testing can load uncached provider nodes first. Provider download errors are reported
+instead of treating an incomplete list as ready. Duplicate node names that cannot be resolved
+unambiguously are excluded from testing until renamed.
+
+The temporary core shares up to three probes, shuts down after 15 seconds without requests,
+and is cancelled when leaving the proxy page or changing profiles. Its private temporary
+configuration is removed during cleanup. Both connected and disconnected tests measure
+HTTPS latency to `https://www.gstatic.com/generate_204`, with a five-second probe timeout;
+they do not measure download bandwidth. Results remain subject to the profile's unified-delay
+setting and need not match clients using different test URLs or timing methods.
+
+Clash YAML chains using `dialer-proxy`, including provider overrides, retain their
+entry groups during disconnected tests. Manual group choices are saved per profile
+and configuration content, then restored in the temporary core. Changing the source
+configuration invalidates those saved choices. Core startup waits until provider
+initialization and cached selection restoration finish. Automatic groups keep their
+health checks; a first probe can still fail while an initial health check is pending.
+Legacy `relay` groups are rejected with guidance to use `dialer-proxy`.
+
+For an entry/exit provider chain, point the exit provider's override at a selector
+using the entry provider. Select an entry node and an exit node in their respective
+groups. Adding the entry group or `DIRECT` to the exit selector also permits paths
+that bypass the exit provider; omit those alternatives when every selection should
+use both hops.
 
 Export offers the original stored YAML or node share links. YAML preserves rules
 and providers; share links contain nodes only. If a node's settings cannot be

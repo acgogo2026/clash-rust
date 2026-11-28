@@ -254,4 +254,20 @@ public class JsonConfigImporterTest {
         assertEquals("ws", proxy.get("network"));
         assertEquals(Map.of("path", "/upgrade", "headers", Map.of("Host", "front.example.com"), "v2ray-http-upgrade", true), proxy.get("ws-opts"));
     }
+
+    @Test public void xrayPacketEncodingNeverSilentlyChangesVlessUdpFraming() {
+        String source = """
+            {"outbounds":[{"protocol":"%s","settings":{
+              "address":"example.com","port":443,"id":"00000000-0000-4000-8000-000000000001",
+              "packetEncoding":"%s"}}]}
+            """;
+        for (String encoding : List.of("", "none", "unknown")) {
+            assertThrows(IllegalArgumentException.class, () -> parse(source.formatted("vless", encoding)));
+        }
+        for (String encoding : List.of("packet", "xudp")) {
+            assertEquals(encoding, parse(source.formatted("vless", encoding)).get(0).get("packet-encoding"));
+        }
+        assertEquals("none", parse(source.formatted("vmess", "none")).get(0).get("packet-encoding"));
+        assertThrows(IllegalArgumentException.class, () -> parse(source.formatted("vmess", "unknown")));
+    }
 }

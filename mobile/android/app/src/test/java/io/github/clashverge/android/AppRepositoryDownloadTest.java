@@ -59,6 +59,13 @@ public class AppRepositoryDownloadTest {
         assertEquals(RuntimeConfig.MAX_BYTES, content.getBytes(StandardCharsets.UTF_8).length);
     }
 
+    @Test public void malformedUtf8CannotSilentlyChangeSubscriptionCredentials() {
+        byte[] invalid = new byte[] {'p', ':', (byte) 0xC3, (byte) 0x28};
+        IOException failure = assertThrows(IOException.class, () -> AppRepository.download(URL,
+            responding(200, ResponseBody.create(invalid, YAML), new AtomicReference<>())));
+        assertEquals("Subscription is not valid UTF-8", failure.getMessage());
+    }
+
     @Test public void oversizedBodiesAreRejectedWithKnownOrUnknownLength() {
         for (long length : new long[] {RuntimeConfig.MAX_BYTES + 1L, -1}) {
             Buffer data = new Buffer().write(new byte[RuntimeConfig.MAX_BYTES + 1]);

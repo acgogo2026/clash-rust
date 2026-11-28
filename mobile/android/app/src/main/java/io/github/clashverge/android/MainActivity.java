@@ -42,8 +42,10 @@ public final class MainActivity extends Activity {
     private final ExecutorService commands = Executors.newSingleThreadExecutor();
     private final ExecutorService reads = Executors.newFixedThreadPool(2);
     private final ExecutorService probes = Executors.newFixedThreadPool(3);
+    private final ExecutorService controls = Executors.newSingleThreadExecutor();
     private WebView webView;
     private AppRepository repository;
+    private StandaloneLatency standaloneLatency;
     private String permissionRequestId;
     private ValueCallback<Uri[]> fileCallback;
     private boolean restoredFilePicker;
@@ -57,6 +59,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         repository = AppRepository.get(this);
+        standaloneLatency = new StandaloneLatency(this);
         if (savedInstanceState != null) {
             restoredFilePicker = savedInstanceState.getBoolean("filePickerOpen", false);
             String filename = savedInstanceState.getString("exportFile", "");
@@ -169,7 +172,18 @@ public final class MainActivity extends Activity {
                 reject(id, "Request exceeds 8 MiB");
                 return;
             }
-            ExecutorService executor = "testProxy".equals(method) ? probes
+            if ("cancelProxyTests".equals(method)) {
+                standaloneLatency.cancel();
+                resolve(id, JSONObject.NULL);
+                return;
+            }
+            boolean changesProfile = "importProfile".equals(method) || "updateProfile".equals(method)
+                || "refreshProfile".equals(method) || "deleteProfile".equals(method)
+                || "activateProfile".equals(method) || "start".equals(method) || "stop".equals(method);
+            if (changesProfile) standaloneLatency.cancel();
+            long probeGeneration = standaloneLatency.generation();
+            ExecutorService executor = "stop".equals(method) ? controls
+                : "testProxy".equals(method) || "prepareProxyTests".equals(method) ? probes
                 : method.startsWith("get") || "listProfiles".equals(method) ? reads : commands;
             executor.execute(() -> {
                 try {
@@ -181,6 +195,9 @@ public final class MainActivity extends Activity {
                             break;
                         case "listProfiles":
                             result = repository.listProfiles();
+                            break;
+                        case "getProfile":
+                            result = repository.getProfile(params.getString("id"));
                             break;
                         case "importProfile":
                             result = repository.importProfile(params);
@@ -209,19 +226,16 @@ public final class MainActivity extends Activity {
                             result = VergeVpnService.snapshot(MainActivity.this);
                             break;
                         case "deleteProfile":
-                            repository.deleteProfile(params.getString("id"));
+                            VergeVpnService.deleteProfile(MainActivity.this, params.getString("id"), params.optBoolean("stopActive", false));
                             result = JSONObject.NULL;
                             break;
                         case "getSettings":
                             result = repository.getSettings();
                             break;
                         case "saveSettings":
-                            JSONObject next = repository.validateSettings(params);
-                            if (params.has("mode") && VergeVpnService.isBusy()) {
-                                VergeVpnService.runningClient().request("PATCH", "/configs", new JSONObject().put("mode", next.getString("mode")));
-                            }
-                            result = repository.saveSettings(next);
-                            String theme = next.getString("theme");
+                            JSONObject saved = VergeVpnService.saveSettings(MainActivity.this, params);
+                            result = saved;
+                            String theme = saved.getString("theme");
                             runOnUiThread(() -> { if (!destroyed) applyTheme(theme); });
                             break;
                         case "start":
@@ -233,15 +247,37 @@ public final class MainActivity extends Activity {
                             result = VergeVpnService.snapshot(MainActivity.this);
                             break;
                         case "getProxies":
-                            result = VergeVpnService.runningClient().request("GET", "/proxies", null);
+                            result = VergeVpnService.proxies(MainActivity.this);
                             break;
                         case "selectProxy":
-                            result = VergeVpnService.runningClient().request("PUT", "/proxies/" + CoreClient.segment(params.getString("group")),
-                                new JSONObject().put("name", params.getString("name")));
+                            result = VergeVpnService.selectProxy(MainActivity.this, params.getString("group"), params.getString("name"));
                             break;
+                        case "prepareProxyTests":
                         case "testProxy":
-                            result = VergeVpnService.runningClient().request("GET", "/proxies/" + CoreClient.segment(params.getString("name"))
-                                + "/delay?timeout=5000&url=" + CoreClient.segment("https://www.gstatic.com/generate_204"), null);
+                            if (probeGeneration != standaloneLatency.generation()) throw new IllegalStateException("节点测试已取消");
+                            if (VergeVpnService.isTransitioning()) throw new IllegalStateException("请等待 VPN 完成连接或断开后再测试");
+                            String expectedProfile = params.optString("profileId", "");
+                            String activeProfile = repository.activeId();
+                            if (!expectedProfile.isEmpty() && !expectedProfile.equals(activeProfile)) {
+                                throw new IllegalStateException("当前订阅已变更，请刷新节点后重试");
+                            }
+                            if (VergeVpnService.isBusy()) {
+                                result = "prepareProxyTests".equals(method)
+                                    ? VergeVpnService.proxies(MainActivity.this)
+                                    : VergeVpnService.runningClient().testProxy(params.getString("name"));
+                            } else {
+                                JSONObject snapshot = repository.latencySnapshot();
+                                if (!expectedProfile.isEmpty() && !expectedProfile.equals(snapshot.getString("id"))) {
+                                    throw new IllegalStateException("当前订阅已变更，请刷新节点后重试");
+                                }
+                                result = "prepareProxyTests".equals(method)
+                                    ? standaloneLatency.proxies(snapshot.getString("content"), snapshot.getString("id"), snapshot.getBoolean("ipv6"),
+                                        probeGeneration, ProxySelections.toMap(snapshot.getJSONObject("selections")))
+                                    : standaloneLatency.test(snapshot.getString("content"), snapshot.getString("id"),
+                                        snapshot.getBoolean("ipv6"), params.getString("name"), probeGeneration,
+                                        ProxySelections.toMap(snapshot.getJSONObject("selections")));
+                            }
+                            if (probeGeneration != standaloneLatency.generation()) throw new IllegalStateException("节点测试已取消");
                             break;
                         case "getConnections":
                             result = VergeVpnService.runningClient().request("GET", "/connections", null);
@@ -258,6 +294,8 @@ public final class MainActivity extends Activity {
                     resolve(id, result);
                 } catch (Exception error) {
                     reject(id, error.getMessage() == null ? "Android command failed" : error.getMessage());
+                } finally {
+                    if (changesProfile) standaloneLatency.cancel();
                 }
             });
         }
@@ -267,7 +305,7 @@ public final class MainActivity extends Activity {
         boolean systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
             == Configuration.UI_MODE_NIGHT_YES;
         boolean dark = "dark".equals(theme) || ("system".equals(theme) && systemDark);
-        webView.setBackgroundColor(dark ? Color.rgb(24, 25, 34) : Color.rgb(245, 245, 248));
+        webView.setBackgroundColor(dark ? Color.rgb(17, 24, 32) : Color.rgb(243, 245, 248));
         int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
             | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
         WindowInsetsController controller = getWindow().getInsetsController();
@@ -314,6 +352,7 @@ public final class MainActivity extends Activity {
 
     private void startVpn(String id) {
         try {
+            standaloneLatency.cancel();
             VergeVpnService.requestStart(this);
             resolve(id, VergeVpnService.snapshot(this));
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -448,7 +487,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        standaloneLatency.close();
         commands.shutdown();
+        controls.shutdown();
         reads.shutdown();
         probes.shutdownNow();
         if (isFinishing() && exportFile != null) exportFile.delete();

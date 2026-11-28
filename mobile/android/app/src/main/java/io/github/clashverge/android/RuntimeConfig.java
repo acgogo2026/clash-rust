@@ -50,6 +50,8 @@ final class RuntimeConfig {
                     // Mihomo's yaml.v3 treats YAML 1.1 yes/no/on/off and base-60 numbers as strings.
                     if (Tag.BOOL.equals(tag) && !value.equalsIgnoreCase("true") && !value.equalsIgnoreCase("false")) return Tag.STR;
                     if ((Tag.INT.equals(tag) || Tag.FLOAT.equals(tag)) && value.contains(":")) return Tag.STR;
+                    // Configuration credentials must not be reformatted as Java dates.
+                    if (Tag.TIMESTAMP.equals(tag)) return Tag.STR;
                     return tag;
                 }
             };
@@ -70,6 +72,14 @@ final class RuntimeConfig {
         }
         if (config.containsKey("proxy-groups") && !(config.get("proxy-groups") instanceof List<?>)) {
             throw new IllegalArgumentException("proxy-groups must be a list");
+        }
+        if (config.get("proxy-groups") instanceof List<?> groups) {
+            for (Object value : groups) {
+                Map<String, Object> group = stringMap(value, "Invalid proxy group");
+                if ("relay".equals(group.get("type"))) {
+                    throw new IllegalArgumentException("当前内核不支持 relay，请在出口节点使用 dialer-proxy 指向入口节点或入口组");
+                }
+            }
         }
         return config;
     }
@@ -118,7 +128,8 @@ final class RuntimeConfig {
         Map<String, Object> dns = new LinkedHashMap<>();
         if (input.get("dns") instanceof Map<?, ?> inputDns) {
             for (String key : List.of("nameserver", "fallback", "fallback-filter", "nameserver-policy",
-                    "proxy-server-nameserver", "direct-nameserver", "direct-nameserver-follow-policy",
+                    "proxy-server-nameserver", "proxy-server-nameserver-policy", "direct-nameserver", "direct-nameserver-follow-policy",
+                    "use-hosts", "use-system-hosts",
                     "fake-ip-filter", "fake-ip-filter-mode", "default-nameserver", "respect-rules")) {
                 if (inputDns.containsKey(key)) dns.put(key, inputDns.get(key));
             }
@@ -127,7 +138,7 @@ final class RuntimeConfig {
         dns.put("ipv6", ipv6);
         dns.put("enhanced-mode", "fake-ip");
         dns.put("fake-ip-range", "198.18.0.1/16");
-        dns.put("use-hosts", true);
+        dns.putIfAbsent("use-hosts", true);
         dns.putIfAbsent("default-nameserver", List.of("223.5.5.5", "1.1.1.1"));
         dns.putIfAbsent("nameserver", List.of("https://dns.alidns.com/dns-query", "https://1.1.1.1/dns-query"));
         dns.putIfAbsent("proxy-server-nameserver", List.of("https://dns.alidns.com/dns-query"));
@@ -136,6 +147,54 @@ final class RuntimeConfig {
         DumperOptions options = new DumperOptions();
         options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
         options.setPrettyFlow(true);
+        return new Yaml(options).dump(output);
+    }
+
+    static String buildTest(String source, boolean ipv6, int port, String secret) {
+        return buildTest(source, ipv6, port, secret, Map.of());
+    }
+
+    static String buildTest(String source, boolean ipv6, int port, String secret, Map<String, String> selections) {
+        Map<String, Object> input = parse(source);
+        Map<String, Object> minimal = new LinkedHashMap<>();
+        for (String key : List.of("proxies", "proxy-groups", "proxy-providers", "hosts",
+                "global-client-fingerprint", "global-ua", "tcp-concurrent", "unified-delay")) {
+            if (input.containsKey(key)) minimal.put(key, input.get(key));
+        }
+        minimal.put("rules", List.of("MATCH,DIRECT"));
+        // Route-dependent DNS policies and geodata are unrelated to a direct node probe.
+        Map<String, Object> dns = new LinkedHashMap<>();
+        if (input.get("dns") instanceof Map<?, ?> originalDns) {
+            for (String key : List.of("nameserver", "default-nameserver", "proxy-server-nameserver", "direct-nameserver",
+                    "use-hosts", "use-system-hosts")) {
+                if (originalDns.containsKey(key)) dns.put(key, originalDns.get(key));
+            }
+        }
+        minimal.put("dns", dns);
+        Map<String, Object> output = parse(build(new Yaml().dump(minimal), "rule", ipv6, port, secret));
+        output.put("tun", Map.of("enable", false));
+        output.put("profile", Map.of("store-selected", false, "store-fake-ip", false));
+        output.put("geo-auto-update", false);
+        output.put("log-level", "warning");
+        Map<String, Object> testDns = stringMap(output.get("dns"), "Invalid test DNS");
+        testDns.put("enhanced-mode", "redir-host");
+        testDns.remove("fake-ip-range");
+        output.put("dns", testDns);
+        // dialer-proxy can depend on group routing, health checks and selected entries.
+        if (!selections.isEmpty() && output.get("proxy-groups") instanceof List<?> groups) {
+            List<Map<String, Object>> testGroups = new java.util.ArrayList<>();
+            for (Object value : groups) {
+                Map<String, Object> group = stringMap(value, "Invalid proxy group");
+                String selected = selections.get(group.get("name"));
+                if ("select".equals(group.get("type")) && selected != null) {
+                    group.put("default-selected", selected);
+                }
+                testGroups.add(group);
+            }
+            output.put("proxy-groups", testGroups);
+        }
+        DumperOptions options = new DumperOptions();
+        options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
         return new Yaml(options).dump(output);
     }
 

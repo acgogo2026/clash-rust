@@ -33,6 +33,17 @@ public class ProfileImporterTest {
         assertEquals(List.of("Node", "Node (2)", "PROXY (2)", "DIRECT"), group.get("proxies"));
     }
 
+    @Test public void reservesPassRuleForTheCoreInLinksJsonAndBareYaml() {
+        String json = "{\"outbounds\":[{\"type\":\"http\",\"tag\":\"PASS-RULE\",\"server\":\"proxy.example\",\"server_port\":8080}]}";
+        for (String input : List.of(LINK.replace("#Node", "#PASS-RULE"), json)) {
+            Map<?, ?> config = RuntimeConfig.parse(ProfileImporter.normalize(input));
+            Map<?, ?> node = (Map<?, ?>) ((List<?>) config.get("proxies")).get(0);
+            assertEquals("PASS-RULE (2)", node.get("name"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ProfileImporter.normalize(
+            "proxies: [{name: PASS-RULE, type: http, server: proxy.example, port: 8080}]"));
+    }
+
     @Test public void keepsCompleteClashRulesAndAddsRoutingToBareNodeCollections() {
         String yaml = "proxies: [{name: original, type: trojan, server: proxy.example, port: 443, password: test}]\n";
         Map<?, ?> bare = RuntimeConfig.parse(ProfileImporter.normalize(yaml));

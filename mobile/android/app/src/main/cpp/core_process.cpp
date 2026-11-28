@@ -16,6 +16,12 @@ namespace {
 std::mutex processMutex;
 std::unordered_set<pid_t> children;
 
+std::string shellQuote(const std::string &value) {
+    std::string quoted = "'";
+    for (char character : value) quoted += character == '\'' ? "'\\''" : std::string(1, character);
+    return quoted + "'";
+}
+
 std::string stringValue(JNIEnv *env, jstring value) {
     const char *text = env->GetStringUTFChars(value, nullptr);
     if (text == nullptr) return {};
@@ -58,7 +64,7 @@ Java_io_github_clashverge_android_CoreProcess_start(
         jstring configValue, jint tunFd, jstring logValue) {
     std::lock_guard<std::mutex> lock(processMutex);
     if (executableValue == nullptr || homeValue == nullptr || configValue == nullptr
-            || logValue == nullptr || tunFd < 0) {
+            || logValue == nullptr || tunFd < -1) {
         return fail(env, "Invalid core arguments", EINVAL);
     }
     std::string executable = stringValue(env, executableValue);
@@ -66,26 +72,30 @@ Java_io_github_clashverge_android_CoreProcess_start(
     std::string config = stringValue(env, configValue);
     std::string log = stringValue(env, logValue);
     if (env->ExceptionCheck()) return -1;
+    std::string ready = config + ".ready";
+    if (unlink(ready.c_str()) < 0 && errno != ENOENT) return fail(env, "Clear core readiness", errno);
+    // The controller opens before providers and cached selections finish loading.
+    std::string postUp = ": > " + shellQuote(ready);
 
-    int duplicate = fcntl(tunFd, F_DUPFD_CLOEXEC, 10);
-    if (duplicate < 0) return fail(env, "Duplicate VPN descriptor", errno);
+    int duplicate = tunFd >= 0 ? fcntl(tunFd, F_DUPFD_CLOEXEC, 10) : -1;
+    if (tunFd >= 0 && duplicate < 0) return fail(env, "Duplicate VPN descriptor", errno);
     int logFd = open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (logFd < 0) {
         int error = errno;
-        close(duplicate);
+        if (duplicate >= 0) close(duplicate);
         return fail(env, "Open core log", error);
     }
     int errorPipe[2];
     if (pipe2(errorPipe, O_CLOEXEC) < 0) {
         int error = errno;
-        close(duplicate);
+        if (duplicate >= 0) close(duplicate);
         close(logFd);
         return fail(env, "Create core status pipe", error);
     }
     const int errorFd = fcntl(errorPipe[1], F_DUPFD_CLOEXEC, 10);
     if (errorFd < 0) {
         int error = errno;
-        close(duplicate);
+        if (duplicate >= 0) close(duplicate);
         close(logFd);
         close(errorPipe[0]);
         close(errorPipe[1]);
@@ -94,7 +104,7 @@ Java_io_github_clashverge_android_CoreProcess_start(
     close(errorPipe[1]);
     errorPipe[1] = errorFd;
     char *args[] = {executable.data(), const_cast<char *>("-d"), home.data(),
-                   const_cast<char *>("-f"), config.data(), nullptr};
+                   const_cast<char *>("-f"), config.data(), const_cast<char *>("-post-up"), postUp.data(), nullptr};
     const pid_t parent = getpid();
     const pid_t pid = fork();
     if (pid == 0) {
@@ -108,13 +118,15 @@ Java_io_github_clashverge_android_CoreProcess_start(
             childFailure(errorPipe[1]);
         }
         // The runtime YAML uses file-descriptor: 3; dup2 clears FD_CLOEXEC.
-        if (dup2(duplicate, 3) < 0) childFailure(errorPipe[1]);
-        close(duplicate);
+        if (duplicate >= 0) {
+            if (dup2(duplicate, 3) < 0) childFailure(errorPipe[1]);
+            close(duplicate);
+        }
         execve(executable.c_str(), args, environ);
         childFailure(errorPipe[1]);
     }
     const int forkError = errno;
-    close(duplicate);
+    if (duplicate >= 0) close(duplicate);
     close(logFd);
     close(errorPipe[1]);
     if (pid < 0) {
