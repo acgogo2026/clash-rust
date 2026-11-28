@@ -1,0 +1,152 @@
+plugins {
+    id 'com.android.application'
+}
+
+def bundledCore = new groovy.json.JsonSlurper().parse(file('../../scripts/core-manifest.json'))
+
+android {
+    namespace 'io.github.clashverge.android'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'io.github.clashverge.android'
+        minSdk 34
+        targetSdk 35
+        versionCode 5
+        versionName '0.1.4'
+        buildConfigField 'String', 'SUBSCRIPTION_USER_AGENT', groovy.json.JsonOutput.toJson('clash.meta/' + bundledCore.version)
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+            keepDebugSymbols += ['**/libmihomo.so']
+        }
+    }
+
+    sourceSets {
+        main.assets.srcDir layout.buildDirectory.dir('generated/webAssets')
+    }
+}
+
+tasks.register('syncWebAssets', Sync) {
+    from '../../dist'
+    into layout.buildDirectory.dir('generated/webAssets/web')
+    doFirst {
+        if (!file('../../dist/index.html').exists()) {
+            throw new GradleException('Build the web UI first: cd mobile && npm ci && npm run build')
+        }
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'syncWebAssets'
+    dependsOn 'verifyCore'
+    dependsOn 'verifyGeodata'
+}
+
+tasks.register('verifyGeodata') {
+    def manifestFile = file('../../scripts/geodata-manifest.json')
+    def dataDirectory = file('src/main/assets/geodata')
+    inputs.file manifestFile
+    inputs.dir dataDirectory
+    doLast {
+        def manifest = new groovy.json.JsonSlurper().parse(manifestFile)
+        def checksumsFile = new File(dataDirectory, 'checksums.properties')
+        if (!checksumsFile.isFile()) {
+            throw new GradleException('Missing bundled geodata. Run npm run prepare:geodata in mobile/.')
+        }
+        def checksums = new Properties()
+        checksumsFile.withInputStream { checksums.load(it) }
+        manifest.assets.each { key, asset ->
+            def data = new File(dataDirectory, asset.file)
+            if (!data.isFile() || data.length() != asset.size || checksums.getProperty(key) != asset.sha256) {
+                throw new GradleException("Missing or outdated geodata ${asset.file}. Run npm run prepare:geodata in mobile/.")
+            }
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            data.withInputStream { stream ->
+                byte[] buffer = new byte[65536]
+                int count
+                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            if (digest.digest().encodeHex().toString() != asset.sha256) {
+                throw new GradleException("Geodata checksum mismatch for ${asset.file}. Run npm run prepare:geodata in mobile/.")
+            }
+        }
+        ['NOTICE.md', 'COPYING'].each { name ->
+            if (!new File(dataDirectory, name).isFile()) {
+                throw new GradleException('Missing geodata attribution. Run npm run prepare:geodata in mobile/.')
+            }
+        }
+    }
+}
+
+tasks.register('verifyCore') {
+    def manifestFile = file('../../scripts/core-manifest.json')
+    inputs.file manifestFile
+    inputs.dir 'src/main/jniLibs'
+    doLast {
+        def manifest = new groovy.json.JsonSlurper().parse(manifestFile)
+        def receiptFile = file('src/main/jniLibs/core-build.json')
+        if (!receiptFile.isFile()) {
+            throw new GradleException('Missing patched core build receipt. Run npm run prepare:core in mobile/.')
+        }
+        def receipt = new groovy.json.JsonSlurper().parse(receiptFile)
+        def hashText = { String text ->
+            java.security.MessageDigest.getInstance('SHA-256').digest(text.replace('\r\n', '\n').getBytes('UTF-8')).encodeHex().toString()
+        }
+        if (receipt.recipeSha256 != hashText(manifestFile.getText('UTF-8')) ||
+                receipt.sourceCommit != manifest.sourceCommit || receipt.patchSha256 != manifest.patchSha256 ||
+                receipt.goVersion != manifest.goVersion || receipt.ndkVersion != manifest.ndkVersion ||
+                hashText(file("../../scripts/${manifest.patch}").getText('UTF-8')) != manifest.patchSha256) {
+            throw new GradleException('Patched core build provenance mismatch. Run npm run prepare:core in mobile/.')
+        }
+        ['arm64-v8a', 'x86_64'].each { abi ->
+            def core = file("src/main/jniLibs/${abi}/libmihomo.so")
+            if (!core.isFile()) {
+                throw new GradleException("Missing ${abi} core. Run npm run prepare:core in mobile/.")
+            }
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            core.withInputStream { stream ->
+                byte[] buffer = new byte[65536]
+                int count
+                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            if (digest.digest().encodeHex().toString() != receipt.assets[abi]?.binarySha256) {
+                throw new GradleException("Core checksum mismatch for ${abi}. Run npm run prepare:core in mobile/.")
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'org.yaml:snakeyaml:2.4'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+}

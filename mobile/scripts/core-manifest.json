@@ -1,0 +1,24 @@
+{
+  "version": "v1.19.34-android.1",
+  "repository": "MetaCubeX/mihomo",
+  "sourceTag": "v1.19.34",
+  "sourceCommit": "0455d0d28c4526937380505153e65a843d8612e8",
+  "patch": "patches/mihomo-vpn-service.patch",
+  "patchSha256": "2601e51f0445a2d4d50994de0c3c1ee78c63f045d6e5fb42efffe055a28f9da6",
+  "goVersion": "go1.26.1",
+  "ndkVersion": "27.2.12479018",
+  "androidApi": 34,
+  "buildTags": "with_gvisor",
+  "assets": {
+    "arm64-v8a": {
+      "goArch": "arm64",
+      "compilerTarget": "aarch64-linux-android34",
+      "elfMachine": 183
+    },
+    "x86_64": {
+      "goArch": "amd64",
+      "compilerTarget": "x86_64-linux-android34",
+      "elfMachine": 62
+    }
+  }
+}

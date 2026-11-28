@@ -1,0 +1,12 @@
+node_modules/
+dist/
+android/.gradle/
+android/.cxx/
+android/local.properties
+android/**/build/
+android/**/.cxx/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/geodata/
+*.jks
+*.keystore
+

@@ -1,0 +1,31 @@
+{
+  "repository": "MetaCubeX/meta-rules-dat",
+  "sourceCommit": "9152725ac409fbd208d04e03a7a11f1503c4555f",
+  "publishedAt": "2026-11-27T04:25:27Z",
+  "assets": {
+    "mmdb": {
+      "source": "geoip.metadb",
+      "file": "geoip.metadb",
+      "size": 8505514,
+      "sha256": "137a8c42fbb2d91a499770c97b75ca615c86d2b477c021dfe7ee6a371ade31ca"
+    },
+    "geoip": {
+      "source": "geoip.dat",
+      "file": "GeoIP.dat",
+      "size": 16676025,
+      "sha256": "9dc8e7de8db8300ce27b606f4a30632265713d2f33bcc568c0d2c44c825c8687"
+    },
+    "geosite": {
+      "source": "geosite.dat",
+      "file": "GeoSite.dat",
+      "size": 4357245,
+      "sha256": "f187c87088838f757c880bcbd4bb172e45697d6a8d08158beb49c7500dc0da1e"
+    },
+    "asn": {
+      "source": "GeoLite2-ASN.mmdb",
+      "file": "ASN.mmdb",
+      "size": 9081677,
+      "sha256": "cb8dcc465b4a1e90940520c74ed87972ea962e390580912bfe4aa94bc82cf1d0"
+    }
+  }
+}

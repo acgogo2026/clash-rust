@@ -1,0 +1,15 @@
+diff --git a/listener/sing_tun/server_android.go b/listener/sing_tun/server_android.go
+--- a/listener/sing_tun/server_android.go
++++ b/listener/sing_tun/server_android.go
+@@ -51,6 +51,11 @@ func getPackageManager() (tun.PackageManager, error) {
+ }
+ 
+ func (l *Listener) buildAndroidRules(tunOptions *tun.Options) error {
++	// VpnService owns routing for an inherited descriptor; an unprivileged app
++	// cannot read Android's system package database.
++	if tunOptions.FileDescriptor > 0 && !tunOptions.AutoRoute {
++		return nil
++	}
+ 	packageManager, err := getPackageManager()
+ 	if err != nil {
+ 		return err
