@@ -13,6 +13,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.FileVisitResult;
@@ -65,20 +67,75 @@ final class AppRepository {
         return profiles;
     }
 
+    synchronized JSONObject getProfile(String id) throws Exception {
+        JSONObject profile = findProfile(id);
+        String content = read(profileFile(id));
+        String source = profile.optString("source", "");
+        File original = sourceFile(id);
+        if (source.isEmpty() && original.isFile()) content = ProfileSource.restore(content, read(original));
+        return new JSONObject().put("id", id).put("name", profile.getString("name"))
+            .put("url", source).put("content", content);
+    }
+
+    synchronized JSONObject previewProxies() throws Exception {
+        String id = activeId();
+        if (id.isEmpty()) return new JSONObject().put("proxies", new JSONObject()).put("offline", true)
+            .put("unavailableProviders", new JSONArray()).put("providerCount", 0);
+        return new JSONObject(ProfileProxies.preview(activeContent(), new File(root, "core/" + id)))
+            .put("profileId", id);
+    }
+
+    synchronized JSONObject latencySnapshot() throws Exception {
+        String id = activeId();
+        String content = activeContent();
+        return new JSONObject().put("id", id).put("content", content)
+            .put("ipv6", getSettings().getBoolean("ipv6"))
+            .put("selections", proxySelections(id, ProxySelections.sourceHash(content)));
+    }
+
+    synchronized void saveProxySelections(String id, String sourceHash, JSONObject selections) throws Exception {
+        findProfile(id);
+        // A connected core may still use the profile content from before an edit.
+        if (!sourceHash.equals(ProxySelections.sourceHash(read(profileFile(id))))) return;
+        write(selectionFile(id), new JSONObject().put("sourceHash", sourceHash)
+            .put("selections", selections).toString());
+    }
+
+    synchronized void saveProxySelection(String id, String sourceHash, String group, String name) throws Exception {
+        findProfile(id);
+        if (!sourceHash.equals(ProxySelections.sourceHash(read(profileFile(id))))) return;
+        JSONObject selections = proxySelections(id, sourceHash);
+        selections.put(group, name);
+        saveProxySelections(id, sourceHash, selections);
+    }
+
+    private JSONObject proxySelections(String id, String sourceHash) throws Exception {
+        File file = selectionFile(id);
+        return ProxySelections.restore(file.isFile() ? read(file) : null, sourceHash);
+    }
+
+    synchronized boolean isActiveProfile(String id) throws Exception {
+        findProfile(id);
+        return id.equals(activeId());
+    }
+
     JSONObject importProfile(JSONObject params) throws Exception {
-        requireStopped();
+        requireStableConnection();
         String name = profileName(params.optString("name", ""));
         String url = params.optString("url", "").trim();
+        String original;
         String content;
         if (!url.isEmpty() && !url.regionMatches(true, 0, "https://", 0, 8)
                 && !url.regionMatches(true, 0, "http://", 0, 7)) {
-            content = ProfileImporter.normalize(url);
+            original = url;
+            content = ProfileImporter.normalize(original);
             url = "";
         } else {
-            content = ProfileImporter.normalize(url.isEmpty() ? params.optString("content", "") : download(url));
+            original = url.isEmpty() ? params.optString("content", "") : download(url);
+            content = ProfileImporter.normalize(original);
         }
         synchronized (this) {
-            requireStopped();
+            requireStableConnection();
             String id = UUID.randomUUID().toString();
             File file = profileFile(id);
             write(file, content);
@@ -88,9 +145,11 @@ final class AppRepository {
             JSONArray profiles = listProfiles();
             profiles.put(profile);
             try {
+                if (url.isEmpty()) write(sourceFile(id), ProfileSource.encode(content, original));
                 write(new File(root, "profiles.json"), profiles.toString());
             } catch (Exception error) {
                 file.delete();
+                sourceFile(id).delete();
                 throw error;
             }
             if (activeId().isEmpty() && !preferences.edit().putString("activeProfileId", id).commit()) {
@@ -101,7 +160,7 @@ final class AppRepository {
     }
 
     JSONObject refreshProfile(String id) throws Exception {
-        requireStopped();
+        requireStableConnection();
         String source;
         synchronized (this) {
             source = findProfile(id).optString("source", "");
@@ -109,7 +168,7 @@ final class AppRepository {
         if (source.isEmpty()) throw new IllegalArgumentException("Local profiles do not have a subscription URL");
         String content = ProfileImporter.normalize(download(source));
         synchronized (this) {
-            requireStopped();
+            requireStableConnection();
             JSONArray profiles = listProfiles();
             JSONObject updated = null;
             for (int i = 0; i < profiles.length(); i++) {
@@ -120,14 +179,8 @@ final class AppRepository {
                 }
             }
             if (updated == null) throw new IllegalArgumentException("Profile was removed during update");
-            String previous = read(profileFile(id));
-            write(profileFile(id), content);
-            try {
-                write(new File(root, "profiles.json"), profiles.toString());
-            } catch (IOException error) {
-                write(profileFile(id), previous);
-                throw error;
-            }
+            if (!source.equals(updated.optString("source", ""))) throw new IllegalStateException("Subscription changed during refresh; try again");
+            replaceProfileFiles(id, content, null, profiles);
             return updated;
         }
     }
@@ -156,7 +209,7 @@ final class AppRepository {
     }
 
     JSONObject updateProfile(JSONObject params) throws Exception {
-        requireStopped();
+        requireStableConnection();
         String id = params.getString("id");
         String name = profileName(params.optString("name", ""));
         String oldSource;
@@ -164,10 +217,21 @@ final class AppRepository {
             oldSource = findProfile(id).optString("source", "");
         }
         String source = params.has("url") ? params.getString("url").trim() : oldSource;
-        String replacement = !source.isEmpty() && !source.equals(oldSource)
-            ? ProfileImporter.normalize(download(source)) : null;
+        String original = null;
+        String replacement = null;
+        if (!source.isEmpty() && !source.regionMatches(true, 0, "https://", 0, 8)
+                && !source.regionMatches(true, 0, "http://", 0, 7)) {
+            original = source;
+            replacement = ProfileImporter.normalize(original);
+            source = "";
+        } else if (!source.isEmpty() && !source.equals(oldSource)) {
+            replacement = ProfileImporter.normalize(download(source));
+        } else if (source.isEmpty() && params.has("content")) {
+            original = params.getString("content");
+            replacement = ProfileImporter.normalize(original);
+        }
         synchronized (this) {
-            requireStopped();
+            requireStableConnection();
             JSONArray profiles = listProfiles();
             JSONObject updated = null;
             for (int i = 0; i < profiles.length(); i++) {
@@ -175,21 +239,37 @@ final class AppRepository {
                 if (id.equals(item.getString("id"))) updated = item;
             }
             if (updated == null) throw new IllegalArgumentException("Profile not found");
+            if (!oldSource.equals(updated.optString("source", ""))) throw new IllegalStateException("Subscription changed during editing; reopen the editor");
             updated.put("name", name);
             if (source.isEmpty()) updated.remove("source");
             else updated.put("source", source);
-            String previous = replacement == null ? null : read(profileFile(id));
             if (replacement != null) {
-                write(profileFile(id), replacement);
                 updated.put("updatedAt", System.currentTimeMillis());
-            }
-            try {
+                replaceProfileFiles(id, replacement, original, profiles);
+            } else {
                 write(new File(root, "profiles.json"), profiles.toString());
-            } catch (IOException error) {
-                if (previous != null) write(profileFile(id), previous);
-                throw error;
             }
             return updated;
+        }
+    }
+
+    private void replaceProfileFiles(String id, String content, String original, JSONArray profiles) throws IOException {
+        File profile = profileFile(id);
+        File input = sourceFile(id);
+        String previous = read(profile);
+        String previousInput = input.isFile() ? read(input) : null;
+        try {
+            write(profile, content);
+            if (original == null) Files.deleteIfExists(input.toPath());
+            else write(input, ProfileSource.encode(content, original));
+            write(new File(root, "profiles.json"), profiles.toString());
+        } catch (IOException error) {
+            try { write(profile, previous); } catch (IOException rollback) { error.addSuppressed(rollback); }
+            try {
+                if (previousInput == null) Files.deleteIfExists(input.toPath());
+                else write(input, previousInput);
+            } catch (IOException rollback) { error.addSuppressed(rollback); }
+            throw error;
         }
     }
 
@@ -216,7 +296,10 @@ final class AppRepository {
     }
 
     synchronized void deleteProfile(String id) throws Exception {
-        requireStopped();
+        requireStableConnection();
+        if (id.equals(activeId()) && VergeVpnService.isBusy()) {
+            throw new IllegalStateException("Stop the VPN before deleting its active profile");
+        }
         findProfile(id);
         JSONArray profiles = listProfiles();
         JSONArray next = new JSONArray();
@@ -224,14 +307,20 @@ final class AppRepository {
             JSONObject item = profiles.getJSONObject(i);
             if (!id.equals(item.getString("id"))) next.put(item);
         }
-        write(new File(root, "profiles.json"), next.toString());
-        if (id.equals(activeId())) {
-            String active = next.length() == 0 ? "" : next.getJSONObject(0).getString("id");
-            if (!preferences.edit().putString("activeProfileId", active).commit()) {
-                throw new IOException("Cannot save active profile after deletion");
+        String previousActive = activeId();
+        boolean deletingActive = id.equals(previousActive);
+        try {
+            if (deletingActive) saveActiveProfile(next.length() == 0 ? "" : next.getJSONObject(0).getString("id"));
+            write(new File(root, "profiles.json"), next.toString());
+        } catch (IOException error) {
+            if (deletingActive) {
+                try { saveActiveProfile(previousActive); } catch (IOException rollback) { error.addSuppressed(rollback); }
             }
+            throw error;
         }
         Files.deleteIfExists(profileFile(id).toPath());
+        Files.deleteIfExists(sourceFile(id).toPath());
+        Files.deleteIfExists(selectionFile(id).toPath());
         deleteCoreDirectory(new File(root, "core"), id);
     }
 
@@ -296,10 +385,17 @@ final class AppRepository {
     }
 
     synchronized JSONObject saveSettings(JSONObject settings) throws Exception {
+        JSONObject previous = getSettings();
         if (!preferences.edit().putString("mode", settings.getString("mode"))
                 .putString("theme", settings.getString("theme"))
                 .putBoolean("ipv6", settings.getBoolean("ipv6")).commit()) {
-            throw new IOException("Cannot save settings");
+            IOException error = new IOException("Cannot save settings");
+            if (!preferences.edit().putString("mode", previous.getString("mode"))
+                    .putString("theme", previous.getString("theme"))
+                    .putBoolean("ipv6", previous.getBoolean("ipv6")).commit()) {
+                error.addSuppressed(new IOException("Cannot restore previous settings"));
+            }
+            throw error;
         }
         return getSettings();
     }
@@ -327,6 +423,20 @@ final class AppRepository {
             throw new IllegalArgumentException("Invalid profile ID");
         }
         return new File(profilesDirectory, id + ".yaml");
+    }
+
+    private File sourceFile(String id) {
+        profileFile(id);
+        return new File(profilesDirectory, id + ".input");
+    }
+
+    private File selectionFile(String id) {
+        profileFile(id);
+        return new File(profilesDirectory, id + ".selections.json");
+    }
+
+    private static void requireStableConnection() {
+        if (VergeVpnService.isTransitioning()) throw new IllegalStateException("Wait for the VPN to finish connecting or disconnecting before editing profiles");
     }
 
     static void requireStopped() {
@@ -377,7 +487,11 @@ final class AppRepository {
                     if (output.size() + count > RuntimeConfig.MAX_BYTES) throw new IOException("Subscription exceeds 8 MiB");
                     output.write(buffer, 0, count);
                 }
-                return output.toString(StandardCharsets.UTF_8.name());
+                try {
+                    return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString();
+                } catch (CharacterCodingException error) {
+                    throw new IOException("Subscription is not valid UTF-8");
+                }
             }
         } catch (IOException error) {
             if (error instanceof SubscriptionHttpException) throw error;

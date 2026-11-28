@@ -16,11 +16,11 @@ export type Page = 'home' | 'proxies' | 'profiles' | 'connections' | 'logs' | 's
 export type RunAction = (key: string, action: () => Promise<unknown>, success?: string) => Promise<boolean>
 const pages: { id: Page; label: string; icon: IconName; description: string }[] = [
   { id: 'home', label: '首页', icon: 'home', description: '连接状态与实时流量' },
-  { id: 'proxies', label: '代理', icon: 'proxy', description: '选择适合你的连接线路' },
+  { id: 'proxies', label: '代理', icon: 'proxy', description: '节点列表与线路管理' },
   { id: 'profiles', label: '订阅', icon: 'profile', description: '管理订阅与本地配置' },
   { id: 'connections', label: '连接', icon: 'connection', description: '查看当前网络连接' },
   { id: 'logs', label: '日志', icon: 'log', description: '查看内核运行记录' },
-  { id: 'settings', label: '设置', icon: 'settings', description: '按照你的习惯调整应用' },
+  { id: 'settings', label: '设置', icon: 'settings', description: '外观、网络与应用信息' },
 ]
 const initialSettings: Settings = { mode: 'rule', theme: 'system', ipv6: false }
 
@@ -29,6 +29,8 @@ export function App() {
   useAndroidBack(() => setPage('home'), page !== 'home')
   const [busy, setBusy] = useState<string>()
   const operation = useRef(false)
+  const [disconnecting, setDisconnecting] = useState(false)
+  const disconnectPending = useRef(false)
   const [notice, setNotice] = useState<{ message: string; severity: 'error' | 'success' }>()
   const stateQuery = useNativeQuery('getState', true, 1500)
   const settingsQuery = useNativeQuery('getSettings')
@@ -43,43 +45,52 @@ export function App() {
   useEffect(() => {
     if (state.activeProfileId) void profilesQuery.refresh()
   }, [state.activeProfileId, profilesQuery.refresh])
-  const connectionsQuery = useNativeQuery('getConnections', running, 2000)
+  const connectionScope = `${state.activeProfileId ?? ''}:${state.startedAt ?? ''}`
+  const connectionsQuery = useNativeQuery('getConnections', running, 2000, connectionScope)
   const [rates, setRates] = useState({ up: 0, down: 0 })
-  const previous = useRef<{ time: number; up: number; down: number } | undefined>(undefined)
+  const previous = useRef<{ time: number; up: number; down: number; scope: string } | undefined>(undefined)
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const dark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark)
   const theme = useMemo(() => createTheme({
     palette: {
       mode: dark ? 'dark' : 'light',
-      primary: { main: dark ? '#b0acf1' : '#5b5c9d' },
-      success: { main: dark ? '#76d8ac' : '#268664' },
-      background: { default: dark ? '#181922' : '#f5f5f8', paper: dark ? '#22232e' : '#ffffff' },
-      text: { primary: dark ? '#f0eff8' : '#262738', secondary: dark ? '#a6a7ba' : '#77798b' },
-      divider: dark ? '#343541' : '#eaeaf1',
+      primary: { main: dark ? '#8bb6ef' : '#245b9e' },
+      info: { main: dark ? '#8bb6ef' : '#245b9e' },
+      success: { main: dark ? '#79cfa7' : '#17724f' },
+      error: { main: dark ? '#f09b9b' : '#b44242' },
+      background: { default: dark ? '#111820' : '#f3f5f8', paper: dark ? '#18212d' : '#ffffff' },
+      text: { primary: dark ? '#e7edf5' : '#1f2937', secondary: dark ? '#a2afc0' : '#637184' },
+      divider: dark ? '#2c3949' : '#dce3eb',
     },
-    shape: { borderRadius: 14 },
+    shape: { borderRadius: 12 },
     typography: {
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Roboto, sans-serif',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif',
       fontSize: 14,
-      h4: { fontSize: '1.7rem', fontWeight: 750, letterSpacing: '-0.04em' },
-      h5: { fontSize: '1.3rem', fontWeight: 700, letterSpacing: '-0.02em' },
-      h6: { fontSize: '1.05rem', fontWeight: 650 },
+      h4: { fontSize: '1.625rem', fontWeight: 650, lineHeight: 1.35 },
+      h5: { fontSize: '1.375rem', fontWeight: 600, lineHeight: 1.4 },
+      h6: { fontSize: '1rem', fontWeight: 600, lineHeight: 1.5 },
+      body2: { fontSize: '0.875rem', lineHeight: 1.7 },
+      caption: { fontSize: '0.75rem', lineHeight: 1.6 },
       button: { textTransform: 'none', fontWeight: 600 },
     },
     components: {
-      MuiPaper: { defaultProps: { elevation: 0 } },
-      MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { minHeight: 44, borderRadius: 10 } } },
+      MuiPaper: { defaultProps: { elevation: 0 }, styleOverrides: { root: { backgroundImage: 'none' } } },
+      MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { minHeight: 44, borderRadius: 8, fontSize: 13 } } },
       MuiIconButton: { styleOverrides: { root: { minWidth: 44, minHeight: 44 } } },
-      MuiChip: { styleOverrides: { root: { borderRadius: 7 } } },
-      MuiDialog: { styleOverrides: { paper: { borderRadius: 18 } } },
-      MuiToggleButton: { styleOverrides: { root: { textTransform: 'none', minHeight: 42 } } },
-      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 10 } } },
+      MuiChip: { styleOverrides: { root: { borderRadius: 6, fontSize: 12 } } },
+      MuiDialog: { styleOverrides: { paper: { borderRadius: 12, border: '1px solid', borderColor: dark ? '#2c3949' : '#dce3eb', boxShadow: '0 16px 64px #00000026' } } },
+      MuiDialogTitle: { styleOverrides: { root: { fontSize: 18, fontWeight: 600 } } },
+      MuiToggleButton: { styleOverrides: { root: { textTransform: 'none', minHeight: 44, fontSize: 13 } } },
+      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 8, fontSize: 14 } } },
+      MuiFormHelperText: { styleOverrides: { root: { marginLeft: 0, marginRight: 0, fontSize: 12, lineHeight: 1.7 } } },
+      MuiTab: { styleOverrides: { root: { minHeight: 48, fontSize: 13, minWidth: 0, textTransform: 'none' } } },
+      MuiAlert: { styleOverrides: { root: { borderRadius: 8, fontSize: 13, lineHeight: 1.7, overflowWrap: 'anywhere' } } },
     },
   }), [dark])
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#181922' : '#f5f5f8')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#111820' : '#f3f5f8')
   }, [dark])
 
   useEffect(() => {
@@ -91,12 +102,12 @@ export function App() {
     }
     const now = Date.now()
     const old = previous.current
-    if (old && now > old.time) {
+    if (old && old.scope === connectionScope && now > old.time) {
       const seconds = (now - old.time) / 1000
       setRates({ up: Math.max(0, (data.uploadTotal - old.up) / seconds), down: Math.max(0, (data.downloadTotal - old.down) / seconds) })
-    }
-    previous.current = { time: now, up: data.uploadTotal, down: data.downloadTotal }
-  }, [connectionsQuery.value, connectionsQuery.error, running])
+    } else setRates({ up: 0, down: 0 })
+    previous.current = { time: now, up: data.uploadTotal, down: data.downloadTotal, scope: connectionScope }
+  }, [connectionsQuery.value, connectionsQuery.error, running, connectionScope])
 
   const run: RunAction = useCallback(async (key, action, success) => {
     if (operation.current) return false
@@ -122,8 +133,23 @@ export function App() {
     })
   }
   const connect = async () => {
+    if (running || state.status === 'starting') {
+      if (disconnectPending.current) return
+      disconnectPending.current = true
+      setDisconnecting(true)
+      try {
+        await native.invoke('stop')
+        await stateQuery.refresh()
+      } catch (error) {
+        setNotice({ message: error instanceof Error ? error.message : String(error), severity: 'error' })
+      } finally {
+        disconnectPending.current = false
+        setDisconnecting(false)
+      }
+      return
+    }
     await run('vpn', async () => {
-      await native.invoke(running || state.status === 'starting' ? 'stop' : 'start')
+      await native.invoke('start')
       await stateQuery.refresh()
     })
   }
@@ -137,7 +163,7 @@ export function App() {
     <CssBaseline />
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><img src="./icon.png" alt="" /><div><strong>Clash Verge</strong><span>ANDROID</span></div></div>
+        <div className="brand"><img src="./icon.png" alt="" /><div><strong>Clash Verge</strong><span>网络连接管理</span></div></div>
         <nav aria-label="主导航" className="side-nav">{pages.map(item => <Button key={item.id} fullWidth onClick={() => setPage(item.id)} startIcon={<Icon name={item.icon} />} className={page === item.id ? 'nav-button selected' : 'nav-button'} aria-current={page === item.id ? 'page' : undefined}>{item.label}</Button>)}</nav>
         <div className="sidebar-footer">
           <div className="sidebar-rate"><span><Icon name="up" fontSize="small" /> 上传</span><strong>{formatBytes(rates.up, '/s')}</strong></div>
@@ -147,15 +173,16 @@ export function App() {
       </aside>
       <main className="main">
         <header className="page-header">
-          <div><Typography component="h1" variant="h4">{current.label}</Typography><Typography variant="body2" color="text.secondary" className="page-description">{current.description}</Typography></div>
-          <div className="header-actions"><Chip className="android-chip" size="small" label="Android" variant="outlined" /><IconButton aria-label="查看日志" onClick={() => setPage('logs')}><Icon name="log" /></IconButton></div>
+          <div><span className="page-brand">CLASH VERGE</span><Typography component="h1" variant="h4">{current.label}</Typography><Typography variant="body2" color="text.secondary" className="page-description">{current.description}</Typography></div>
+          <div className="header-actions"><Chip className={`header-status ${running ? 'online' : ''}`} size="small" label={stateLabel} variant="outlined" /><IconButton aria-label="查看日志" onClick={() => setPage('logs')}><Icon name="log" /></IconButton></div>
         </header>
         <div className="page-content">
           {!native.isNative && <Alert severity="info" icon={<Icon name="info" />} className="preview-banner">浏览器预览，VPN 需要 Android 应用。</Alert>}
           {(stateQuery.error || settingsQuery.error || profilesQuery.error) && <Alert severity="error" action={<Button color="inherit" onClick={() => { void stateQuery.refresh(); void settingsQuery.refresh(); void profilesQuery.refresh() }}>重试</Button>}>{stateQuery.error || settingsQuery.error || profilesQuery.error}</Alert>}
           {state.error && <Alert severity="error">{state.error}</Alert>}
-          {page === 'home' && <HomePage state={state} activeProfile={activeProfile} profiles={profiles} settings={settings} rates={rates} connections={connectionsQuery.value} connectionError={connectionsQuery.error} onNavigate={setPage} onConnect={connect} onMode={mode => saveSettings({ mode })} busy={Boolean(busy)} />}
-          {page === 'proxies' && <ProxiesPage running={running} settings={settings} onMode={mode => saveSettings({ mode })} onNavigate={setPage} run={run} busy={busy} />}
+          {state.warning && <Alert severity="warning">{state.warning}</Alert>}
+          {page === 'home' && <HomePage state={state} activeProfile={activeProfile} profiles={profiles} settings={settings} rates={rates} connections={connectionsQuery.value} connectionError={connectionsQuery.error} onNavigate={setPage} onConnect={connect} onMode={mode => saveSettings({ mode })} busy={Boolean(busy)} disconnecting={disconnecting} />}
+          {page === 'proxies' && <ProxiesPage key={`${state.status}:${state.activeProfileId ?? ''}:${state.startedAt ?? ''}`} state={state} settings={settings} onMode={mode => saveSettings({ mode })} onNavigate={setPage} run={run} busy={busy} />}
           {page === 'profiles' && <ProfilesPage profiles={profiles} state={state} refresh={refreshProfiles} run={run} busy={busy} />}
           {page === 'connections' && <ConnectionsPage running={running} data={connectionsQuery.value} error={connectionsQuery.error} refresh={connectionsQuery.refresh} run={run} busy={busy} />}
           {page === 'logs' && <LogsPage run={run} busy={busy} />}

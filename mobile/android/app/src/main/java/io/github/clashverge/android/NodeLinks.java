@@ -18,14 +18,16 @@ import java.util.Map;
 import java.util.Set;
 
 final class NodeLinks {
-    private static final Set<String> RESERVED = Set.of("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL", "PROXY");
+    private static final Set<String> RESERVED = Set.of("DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL", "PROXY");
     private NodeLinks() {}
 
     static List<Map<String, Object>> parse(String plainLinks) {
         if (plainLinks == null || plainLinks.length() > 8 * 1024 * 1024) throw invalid("Node list is empty or too large");
         List<Map<String, Object>> nodes = new ArrayList<>();
         Set<String> names = new LinkedHashSet<>(RESERVED);
-        String[] lines = plainLinks.replace("\uFEFF", "").split("\\R");
+        String content = plainLinks.strip();
+        if (content.startsWith("\uFEFF")) content = content.substring(1);
+        String[] lines = content.split("\\R");
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
@@ -136,6 +138,9 @@ final class NodeLinks {
                 put(node, "congestion-controller", take(query, "congestion_control"));
                 put(node, "udp-relay-mode", take(query, "udp_relay_mode"));
                 bool(node, "disable-sni", take(query, "disable_sni"));
+                if (Boolean.TRUE.equals(node.get("disable-sni")) && !Boolean.TRUE.equals(node.get("skip-cert-verify"))) {
+                    throw invalid("Disabling TUIC SNI also disables certificate verification; explicit insecure consent is required");
+                }
                 bool(node, "reduce-rtt", take(query, "reduce_rtt"));
             }
             case "anytls" -> {
@@ -336,14 +341,23 @@ final class NodeLinks {
                 node.put("network", "ws");
                 if (path.isEmpty()) path = "/";
                 if (network.equals("httpupgrade")) options.put("v2ray-http-upgrade", true);
+                boolean earlySpecified = query.containsKey("ed");
                 String early = take(query, "ed");
                 int question = path.indexOf('?');
                 if (question >= 0) {
-                    Map<String, String> pathQuery = query(path.substring(question + 1));
-                    if (pathQuery.containsKey("ed")) {
-                        if (!early.isEmpty()) throw invalid("Duplicate early-data option");
-                        early = take(pathQuery, "ed");
-                        path = path.substring(0, question) + (pathQuery.isEmpty() ? "" : "?" + encodeQuery(pathQuery));
+                    List<String> pathQuery = new ArrayList<>();
+                    boolean pathEarly = false;
+                    for (String part : path.substring(question + 1).split("&", -1)) {
+                        int equals = part.indexOf('=');
+                        if (decode(equals < 0 ? part : part.substring(0, equals)).equals("ed")) {
+                            if (earlySpecified) throw invalid("Duplicate early-data option");
+                            early = equals < 0 ? "" : decode(part.substring(equals + 1));
+                            earlySpecified = true;
+                            pathEarly = true;
+                        } else pathQuery.add(part);
+                    }
+                    if (pathEarly) {
+                        path = path.substring(0, question) + (pathQuery.isEmpty() ? "" : "?" + String.join("&", pathQuery));
                     }
                 }
                 options.put("path", path);

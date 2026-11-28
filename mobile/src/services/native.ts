@@ -53,7 +53,7 @@ export function createNativeClient(host: NativeHost, timeout = 45_000) {
       const reads: Record<string, unknown> = {
         getState: { status: 'stopped' },
         listProfiles: [],
-        getProxies: { proxies: {} },
+        getProxies: { proxies: {}, offline: true },
         getConnections: { uploadTotal: 0, downloadTotal: 0, connections: [] },
         getLogs: [],
         getSettings: previewSettings,

@@ -1,4 +1,5 @@
 export interface VpnState {
+  warning?: string
   status: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
   error?: string
   activeProfileId?: string
@@ -27,6 +28,8 @@ export interface Proxy {
   all?: string[]
   history?: { time: string; delay: number }[]
   alive?: boolean
+  testable?: boolean
+  testError?: string
 }
 
 export interface Connection {
@@ -62,18 +65,21 @@ export interface LogEntry {
 export interface NativeMethods {
   getState: { params: undefined; result: VpnState }
   listProfiles: { params: undefined; result: Profile[] }
+  getProfile: { params: { id: string }; result: { id: string; name: string; url: string; content: string } }
   importProfile: { params: { name: string; url?: string; content?: string }; result: Profile }
   refreshProfile: { params: { id: string }; result: Profile }
-  updateProfile: { params: { id: string; name: string; url?: string }; result: Profile }
+  updateProfile: { params: { id: string; name: string; url?: string; content?: string }; result: Profile }
   exportProfile: { params: { id: string; format: 'yaml' | 'links' }; result: { name: string; content: string } }
   saveExport: { params: { name: string; content: string }; result: void }
   activateProfile: { params: { id: string }; result: VpnState }
-  deleteProfile: { params: { id: string }; result: void }
+  deleteProfile: { params: { id: string; stopActive?: boolean }; result: void }
   start: { params: undefined; result: void }
   stop: { params: undefined; result: void }
-  getProxies: { params: undefined; result: { proxies: Record<string, Proxy> } }
+  getProxies: { params: undefined; result: { proxies: Record<string, Proxy>; offline?: boolean; profileId?: string; unavailableProviders?: string[]; unavailableGroups?: string[]; providerCount?: number } }
   selectProxy: { params: { group: string; name: string }; result: void }
-  testProxy: { params: { name: string }; result: { delay: number } }
+  testProxy: { params: { name: string; profileId?: string }; result: { delay: number } }
+  prepareProxyTests: { params: { profileId?: string }; result: NativeMethods['getProxies']['result'] }
+  cancelProxyTests: { params: undefined; result: void }
   getConnections: { params: undefined; result: Connections }
   closeConnection: { params: { id: string }; result: void }
   getLogs: { params: undefined; result: LogEntry[] }

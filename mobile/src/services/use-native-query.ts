@@ -4,7 +4,7 @@ import type { NativeMethods } from './types'
 
 type ReadMethod = 'getState' | 'listProfiles' | 'getProxies' | 'getConnections' | 'getLogs' | 'getSettings'
 
-export function useNativeQuery<M extends ReadMethod>(method: M, enabled = true, interval = 0) {
+export function useNativeQuery<M extends ReadMethod>(method: M, enabled = true, interval = 0, scope = '') {
   const [value, setValue] = useState<NativeMethods[M]['result']>()
   const [error, setError] = useState<string>()
   const sequence = useRef(0)
@@ -24,18 +24,25 @@ export function useNativeQuery<M extends ReadMethod>(method: M, enabled = true, 
         setError(cause instanceof Error ? cause.message : String(cause))
       }
     }
-  }, [method, enabled])
+  }, [method, enabled, scope])
+  const previousPoll = useRef<{ refresh: typeof refresh; interval: number } | undefined>(undefined)
 
   useEffect(() => {
     mounted.current = true
+    const pausing = previousPoll.current?.refresh === refresh && previousPoll.current.interval > 0 && interval === 0
+    if (previousPoll.current && previousPoll.current.refresh !== refresh) {
+      setValue(undefined)
+      setError(undefined)
+    }
+    previousPoll.current = { refresh, interval }
     let active = true
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       await refresh()
       if (active && interval > 0) timer = setTimeout(poll, interval)
     }
-    if (enabled) void poll()
-    else {
+    if (enabled && !pausing) void poll()
+    else if (!enabled) {
       setValue(undefined)
       setError(undefined)
     }

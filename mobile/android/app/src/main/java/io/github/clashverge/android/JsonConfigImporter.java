@@ -176,7 +176,14 @@ final class JsonConfigImporter {
                         String encryption = text(endpoint, "encryption", "none");
                         if (!encryption.equals("none")) throw error("暂不支持 Xray VLESS Encryption，请使用 Clash/Mihomo YAML");
                     }
-                    copyText(endpoint, "packetEncoding", proxy, "packet-encoding");
+                    if (endpoint.containsKey("packetEncoding")) {
+                        String encoding = text(endpoint, "packetEncoding", "");
+                        if (!Set.of("", "none", "packet", "xudp").contains(encoding)
+                                || (type.equals("vless") && (encoding.isEmpty() || encoding.equals("none")))) {
+                            throw error("此 packetEncoding 无法可靠转换，请使用 Clash/Mihomo YAML");
+                        }
+                        proxy.put("packet-encoding", encoding);
+                    }
                 }
                 case "ss" -> {
                     proxy.put("cipher", required(endpoint, "method"));

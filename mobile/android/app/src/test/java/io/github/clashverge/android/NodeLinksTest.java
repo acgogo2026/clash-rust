@@ -150,4 +150,36 @@ public class NodeLinksTest {
         assertThrows(IllegalArgumentException.class, () -> first("trojan://invalid%C3%28@example.com:443"));
         assertEquals("valid\uFFFD", first("trojan://valid%EF%BF%BD@example.com:443").get("password"));
     }
+
+    @Test public void byteOrderMarkOnlyAtDocumentStartIsRemoved() {
+        String password = "before\uFEFFafter";
+        assertEquals(password, first("\uFEFFtrojan://" + password + "@example.com:443#Node").get("password"));
+        assertEquals(password, first("trojan://before%EF%BB%BFafter@example.com:443#Node").get("password"));
+        assertEquals("Node\uFEFFlabel", first("trojan://fixture@example.com:443#Node\uFEFFlabel").get("name"));
+    }
+
+    @Test public void websocketPathQueriesKeepRepeatedKeysAndOriginalEncoding() {
+        String path = "/ws?tag=a&tag=b&token=a+b&label=%2f";
+        for (String suffix : List.of("", "&ed=2048")) {
+            String encodedPath = java.net.URLEncoder.encode(path + suffix, StandardCharsets.UTF_8);
+            Map<String, Object> node = first("trojan://fixture@example.com:443?type=ws&path=" + encodedPath);
+            Map<?, ?> options = (Map<?, ?>) node.get("ws-opts");
+            assertEquals(path, options.get("path"));
+            assertEquals(suffix.isEmpty() ? null : 2048, options.get("max-early-data"));
+            assertEquals(node, first(NodeLinks.export(List.of(node))));
+        }
+        assertThrows(IllegalArgumentException.class, () -> first(
+            "trojan://fixture@example.com:443?type=ws&path=%2Fws%3Fed%3D1%26ed%3D2"));
+    }
+
+    @Test public void tuicDisablingSniRequiresExplicitInsecureConsent() {
+        String link = "tuic://" + ID + ":fixture@example.com:443?disable_sni=true";
+        for (String suffix : List.of("", "&insecure=false")) {
+            assertThrows(IllegalArgumentException.class, () -> first(link + suffix));
+        }
+        Map<String, Object> node = first(link + "&insecure=true");
+        assertEquals(true, node.get("disable-sni"));
+        assertEquals(true, node.get("skip-cert-verify"));
+        assertEquals(node, first(NodeLinks.export(List.of(node))));
+    }
 }

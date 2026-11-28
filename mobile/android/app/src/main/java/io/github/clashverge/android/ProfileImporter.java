@@ -81,7 +81,7 @@ final class ProfileImporter {
         if (nodes.isEmpty()) throw new IllegalArgumentException("未找到可用的代理节点");
         List<Map<String, Object>> proxies = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        Set<String> used = new LinkedHashSet<>(Set.of("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"));
+        Set<String> used = new LinkedHashSet<>(Set.of("DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE", "COMPATIBLE", "GLOBAL"));
         if (!preserveNames) used.add("PROXY");
         for (Map<String, Object> node : nodes) {
             Map<String, Object> proxy = new LinkedHashMap<>(node);
